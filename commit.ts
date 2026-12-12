@@ -2,12 +2,12 @@
 /// <reference types="node" />
 /// <reference lib="esnext" />
 /**
- * commit - the data commit of a data repo (pattern data-repo, shared core data-repo-core): the check first, then the one way a
+ * commit - the data commit of a data repo (pattern data-repo, shared core scores-core): the check first, then the one way a
  * data run commits (./data-commit.ts: no change -> no commit, `chore(data): update data`, the squash of a row of data commits,
  * push with rebase and retry). A data repo calls it from its own scripts/data-commit.ts and gives its own root, so the script
  * works from any folder:
  *
- *   import { commitMain } from 'data-repo-core/commit';
+ *   import { commitMain } from 'scores-core/commit';
  *   commitMain(join(__dirname, '..'), ITEM);
  *
  *   bun scripts/data-commit.ts api [--no-push] [--skip-ci] [--final]      options and env as in ./data-commit.ts

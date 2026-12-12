@@ -2,7 +2,7 @@
 /// <reference types="node" />
 /// <reference lib="esnext" />
 /**
- * dataset - the writer side of pattern data-repo (shared core data-repo-core: a data repo pins the core, it keeps no copy of
+ * dataset - the writer side of pattern data-repo (shared core scores-core: a data repo pins the core, it keeps no copy of
  * this file). A data repo holds ONE heavy item, named as the repo (stocks-scores); its dataset is the folder api/:
  * index.json (the permanent entry file) plus part files beside it. A part is a group of columns of the same rows; a part larger
  * than FILE_MAX_BYTES is cut into shards by the hash of the row key, the count doubling until every file fits. An item may also

@@ -2,10 +2,10 @@
 /// <reference types="node" />
 /// <reference lib="esnext" />
 /**
- * update-data - the runner of a data repo (pattern data-repo, shared core data-repo-core): builds the one heavy item of the repo
+ * update-data - the runner of a data repo (pattern data-repo, shared core scores-core): builds the one heavy item of the repo
  * into its api/ folder, api/index.json and its part files. A data repo calls it from its own scripts/update-data.ts:
  *
- *   import { updateMain } from 'data-repo-core/update-data';
+ *   import { updateMain } from 'scores-core/update-data';
  *   updateMain({ dataset: ITEM, build }, join(__dirname, '..'));
  *
  *   bun scripts/update-data.ts [KEY ...]       build the item; the arguments and the environment reach the item as io.argv, io.env

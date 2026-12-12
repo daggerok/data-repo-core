@@ -1,7 +1,7 @@
 /// <reference lib="esnext" />
 /**
- * loader - the reader side of pattern data-repo (shared core data-repo-core: an app pins the core and imports this file,
- * `import { loadItem } from 'data-repo-core/loader'`, it keeps no copy). No DOM, no fs, no dependency: the caller gives the bases
+ * loader - the reader side of pattern data-repo (shared core scores-core: an app pins the core and imports this file,
+ * `import { loadItem } from 'scores-core/loader'`, it keeps no copy). No DOM, no fs, no dependency: the caller gives the bases
  * to try in order and a fetch function.
  *
  * A data repo holds one heavy item, named as the repo, at api/index.json with its part files beside it.

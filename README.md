@@ -1,4 +1,4 @@
-# data-repo-core
+# scores-core
 
 The shared code of the data repos (`stocks-scores`, later `etfs-scores`, `etfs-profiles` and others): each of them holds
 one heavy data item as plain JSON files under `api/`, served by GitHub Pages. This repo holds what is the same in all
@@ -9,17 +9,17 @@ of them, once. It publishes no data and has no Pages site
 A data repo or an app pins this repo by commit in its `package.json` and imports the files it needs:
 
 ```json
-"dependencies": { "data-repo-core": "github:daggerok/data-repo-core#<commit>" }
+"dependencies": { "scores-core": "github:daggerok/scores-core#<commit>" }
 ```
 
 | I am | I import | For |
 |---|---|---|
-| a data repo, `scripts/update-data.ts` | `updateMain` of `data-repo-core/update-data` | build the item into `api/` |
-| a data repo, `scripts/check.ts` | `checkMain` of `data-repo-core/check` | check `api/` and the README, offline |
-| a data repo, `scripts/data-commit.ts` | `commitMain` of `data-repo-core/commit` | the check, then commit, squash and push the data |
-| a data repo, `scripts/item.ts` | `readInput` of `data-repo-core/lib/inputs`, the types of `data-repo-core/lib/dataset` | read a feed of another repo, return the parts |
-| an app that reads a data repo | `loadItem`, `joinParts`, `apiMode` of `data-repo-core/loader` | read an item: the local clone first, then the published site |
-| a script that needs the dependency map | `bun node_modules/data-repo-core/data-deps.ts` | which repos read which data repos |
+| a data repo, `scripts/update-data.ts` | `updateMain` of `scores-core/update-data` | build the item into `api/` |
+| a data repo, `scripts/check.ts` | `checkMain` of `scores-core/check` | check `api/` and the README, offline |
+| a data repo, `scripts/data-commit.ts` | `commitMain` of `scores-core/commit` | the check, then commit, squash and push the data |
+| a data repo, `scripts/item.ts` | `readInput` of `scores-core/lib/inputs`, the types of `scores-core/lib/dataset` | read a feed of another repo, return the parts |
+| an app that reads a data repo | `loadItem`, `joinParts`, `apiMode` of `scores-core/loader` | read an item: the local clone first, then the published site |
+| a script that needs the dependency map | `bun node_modules/scores-core/data-deps.ts` | which repos read which data repos |
 
 Each entry script of a data repo gives its own folder (`join(__dirname, '..')`), so it works from any folder and this
 code never has to know where it is installed
