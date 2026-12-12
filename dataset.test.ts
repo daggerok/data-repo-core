@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkApi, checkDataset, checkDocs, README_SECTIONS } from './check';
-import { detailText, fnv1a32, layoutDataset, partFile, shardOf, writeDataset, type DatasetInput } from './lib/dataset';
+import { detailText, fnv1a32, layoutDataset, mergePublished, partFile, readPublished, shardOf, writeDataset, type DatasetInput } from './lib/dataset';
 import { readInput } from './lib/inputs';
 import { inputsMode, run, updateMain, type Io, type Processor } from './update-data';
 
@@ -198,5 +198,94 @@ describe('detail files', () => {
     const got = seen as Io | null;
     expect(got!.argv).toEqual(['DEMO']);
     expect(got!.env.TICKERS).toBe('AAAA');
+  });
+});
+
+// Step K3 (plan heavy-data-repos): P is D with a document for both keys; a run for DEMO only keeps AAAA as published
+const P: DatasetInput = { ...D, details: { dir: 'tickers', docs: { AAAA: { a: 1 }, DEMO: { a: 2 } } } };
+const SOME: DatasetInput = { ...D, partial: true, parts: [{ name: 'values', fields: ['ticker', 'price'], rows: [['DEMO', 30]] }], details: { dir: 'tickers', docs: { DEMO: { a: 3 } } } };
+const item = (made: DatasetInput): Processor => ({ dataset: 'demo-item', build: async () => made });
+const filesOf = (api: string): Record<string, string> => {
+  const out: Record<string, string> = {};
+  readdirSync(api).forEach((n) => { if (n.endsWith('.json')) out[n] = readFileSync(join(api, n), 'utf8'); });
+  readdirSync(join(api, 'tickers')).forEach((n) => { out[`tickers/${n}`] = readFileSync(join(api, 'tickers', n), 'utf8'); });
+  return out;
+};
+
+describe('a run for some keys', () => {
+  test('readPublished reads the rows of every part and the documents without their head', () => {
+    const root = tmp('published');
+    try {
+      const api = join(root, 'api');
+      writeDataset(api, layoutDataset(P, null));
+      const got = readPublished(api);
+      expect(got!.parts.values!.rows).toEqual([['AAAA', 101.25], ['DEMO', 24.1]]);
+      expect(got!.docs).toEqual({ AAAA: { a: 1 }, DEMO: { a: 2 } });
+      mkdirSync(join(root, 'empty'), { recursive: true });
+      expect(readPublished(join(root, 'empty'))).toBeNull();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('mergePublished keeps the published rows and documents of the keys the input does not hold', () => {
+    const api = join(tmp('merge'), 'api');
+    try {
+      writeDataset(api, layoutDataset(P, null));
+      const merged = mergePublished(SOME, readPublished(api));
+      expect(merged.parts[0]!.rows).toEqual([['AAAA', 101.25], ['DEMO', 30]]);
+      expect(merged.details!.docs).toEqual({ AAAA: { a: 1 }, DEMO: { a: 3 } });
+      expect('partial' in merged).toBe(false);
+      const bare = mergePublished({ ...SOME, details: { dir: 'tickers', docs: {} } }, readPublished(api));
+      expect(bare.details!.docs).toEqual({ AAAA: { a: 1 } });
+    } finally { rmSync(tmp('merge'), { recursive: true, force: true }); }
+  });
+
+  test('run with a partial input writes only the changed key, a repeat writes nothing', async () => {
+    const api = join(tmp('partial-run'), 'api');
+    try {
+      writeDataset(api, layoutDataset(P, null));
+      const aaaa = readFileSync(join(api, 'tickers', 'AAAA.json'), 'utf8');
+      const lines: string[] = [];
+      expect(await run(item(SOME), api, io(lines))).toBe('built');
+      expect(readFileSync(join(api, 'tickers', 'AAAA.json'), 'utf8')).toBe(aaaa);
+      expect(readFileSync(join(api, 'tickers', 'DEMO.json'), 'utf8')).toContain('"a": 3');
+      const index = JSON.parse(readFileSync(join(api, 'index.json'), 'utf8')) as { counts: { rows: number } };
+      expect(index.counts.rows).toBe(2);
+      expect(readFileSync(join(api, 'index.json'), 'utf8')).not.toContain('partial');
+      expect(await run(item(SOME), api, io(lines))).toBe('unchanged');
+      expect(checkDataset(api, 'demo-item').errors).toEqual([]);
+    } finally { rmSync(tmp('partial-run'), { recursive: true, force: true }); }
+  });
+
+  test('a partial input with other fields throws and the run keeps the published files', async () => {
+    const api = join(tmp('partial-fields'), 'api');
+    try {
+      writeDataset(api, layoutDataset(P, null));
+      const before = filesOf(api);
+      const wider: DatasetInput = { ...SOME, parts: [{ name: 'values', fields: ['ticker', 'price', 'name'], rows: [['DEMO', 30, 'Demo Two']] }] };
+      expect(() => mergePublished(wider, readPublished(api))).toThrow(/cannot change the parts or fields \(values\)/);
+      const lines: string[] = [];
+      expect(await run(item(wider), api, io(lines))).toBe('failed');
+      expect(lines.some((l) => /cannot change the parts or fields \(values\): run it for every key/.test(l))).toBe(true);
+      expect(filesOf(api)).toEqual(before);
+      expect(() => mergePublished({ ...SOME, parts: [{ ...SOME.parts[0]!, name: 'prices' }] }, readPublished(api))).toThrow(/\(prices\)/);
+      expect(() => mergePublished({ ...SOME, details: { dir: 'docs', docs: {} } }, readPublished(api))).toThrow(/\(details\)/);
+    } finally { rmSync(tmp('partial-fields'), { recursive: true, force: true }); }
+  });
+
+  test('a partial input with nothing published keeps only its rows; the same input without partial drops the rest', async () => {
+    const root = tmp('partial-empty');
+    try {
+      const empty = join(root, 'empty');
+      mkdirSync(empty, { recursive: true });
+      expect(mergePublished(SOME, readPublished(empty)).parts[0]!.rows).toEqual([['DEMO', 30]]);
+      const api = join(root, 'api');
+      writeDataset(api, layoutDataset(P, null));
+      const whole: DatasetInput = { ...SOME };
+      delete whole.partial;
+      expect(await run(item(whole), api, io([]))).toBe('built');
+      const index = JSON.parse(readFileSync(join(api, 'index.json'), 'utf8')) as { counts: { rows: number } };
+      expect(index.counts.rows).toBe(1);
+      expect(readdirSync(join(api, 'tickers'))).toEqual(['DEMO.json']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
