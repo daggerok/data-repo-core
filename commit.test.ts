@@ -18,7 +18,7 @@ const input: DatasetInput = {
   meta: {},
 };
 const demo: Processor = { dataset: 'demo-item', build: async () => input };
-const io: Io = { siblings: '/nowhere', inputs: 'local', fetch: async () => new Response('', { status: 404 }), log: () => undefined };
+const io: Io = { argv: [], env: {}, siblings: '/nowhere', inputs: 'local', fetch: async () => new Response('', { status: 404 }), log: () => undefined };
 const tmp = (name: string): string => join(__dirname, `.tmp-test-${process.pid}-${name}`);
 const readme = ['# demo-item', '', 'https://daggerok.github.io/demo-item/api/index.json', ''].concat(README_SECTIONS.map((h) => `${h}\n\nmade-up text\n`)).join('\n');
 
