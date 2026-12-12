@@ -3,7 +3,8 @@
 // The tests of the reader of pattern data-repo. Made-up rows, a fake fetch, no network. The site of a test is built here from plain
 // rows with the reader's own shardOf, so the test needs no code of a data repo. A data repo holds one item at api/index.json
 import { describe, expect, test } from 'bun:test';
-import { apiMode, dataBases, fnv1a32, joinParts, loadDataset, loadItem, shardOf, type Fetcher } from './loader';
+import { layoutDataset, type DatasetInput } from './lib/dataset';
+import { apiMode, dataBases, detailUrl, fnv1a32, joinParts, loadDataset, loadDetail, loadItem, shardOf, type DatasetIndex, type Fetcher } from './loader';
 
 const ITEM = 'stocks-scores';
 const REMOTE = 'https://daggerok.github.io/stocks-scores/api/';
@@ -114,5 +115,31 @@ describe('loader', () => {
     const html: Fetcher = async (url) => new Response(pages[url] === undefined ? '<!doctype html><html></html>' : pages[url]!, { status: 200 });
     const got = await loadDataset([LOCAL, REMOTE], ITEM, { parts: ['levels'] }, html);
     expect(got!.from).toBe(`${REMOTE}index.json`);
+  });
+});
+
+describe('loader: detail files', () => {
+  // The input D of step K2 (plan heavy-data-repos), published by the writer itself
+  const D: DatasetInput = {
+    dataset: 'demo-item', generatedAt: '2026-01-01T00:00:00Z', asOf: { feed: '2026-01-01T00:00:00Z' }, key: 'ticker',
+    parts: [{ name: 'values', fields: ['ticker', 'price'], rows: [['AAAA', 101.25], ['DEMO', 24.1]] }], meta: {},
+    details: { dir: 'tickers', docs: { DEMO: { source: { price: 24.1 }, annual: [] } } },
+  };
+  const BASE = 'https://x.test/api/';
+
+  test('loadDetail reads the index, then the file of the key; no file or no details is null', async () => {
+    const l = layoutDataset(D, null);
+    const pages: Record<string, string> = { [`${BASE}index.json`]: l.files['index.json']!, [`${BASE}tickers/DEMO.json`]: l.files['tickers/DEMO.json']! };
+    const doc = await loadDetail([BASE], 'demo-item', 'DEMO', fake(pages, []));
+    expect(doc!.key).toBe('DEMO');
+    expect(doc!.annual).toEqual([]);
+    expect(await loadDetail([BASE], 'demo-item', 'AAAA', fake(pages, []))).toBeNull();
+    const plain: DatasetInput = { ...D };
+    delete plain.details;
+    const asked: string[] = [];
+    expect(await loadDetail([BASE], 'demo-item', 'DEMO', fake({ [`${BASE}index.json`]: layoutDataset(plain, null).files['index.json']! }, asked))).toBeNull();
+    expect(asked.length).toBe(1);
+    const index = JSON.parse(l.files['index.json']!) as DatasetIndex;
+    expect(detailUrl({ index, from: `${BASE}index.json` }, 'DEMO')).toBe(`${BASE}tickers/DEMO.json`);
   });
 });

@@ -8,7 +8,7 @@
  *   import { updateMain } from 'data-repo-core/update-data';
  *   updateMain({ dataset: ITEM, build }, join(__dirname, '..'));
  *
- *   bun scripts/update-data.ts                 build the item
+ *   bun scripts/update-data.ts [KEY ...]       build the item; the arguments and the environment reach the item as io.argv, io.env
  *   DATA_INPUTS=auto|local|remote              where the item reads its inputs: the clones next to the repo, the published
  *                                              sites, or (auto, default) the clone when it is there, else the site
  *
@@ -21,8 +21,14 @@ import { join } from 'node:path';
 import { layoutDataset, readIndex, writeDataset, type DatasetInput } from './lib/dataset';
 
 export type InputsMode = 'auto' | 'local' | 'remote';
-/** `siblings`: the folder that holds the clone of the data repo and, in the nested layout, the clones of the repos it reads */
-export type Io = { siblings: string; inputs: InputsMode; fetch: (url: string, init?: RequestInit) => Promise<Response>; log: (line: string) => void };
+/**
+ * `siblings`: the folder that holds the clone of the data repo and, in the nested layout, the clones of the repos it reads.
+ * `argv` and `env`: the arguments and the environment of the run (`bun scripts/update-data.ts DEMO`), for the item to read
+ */
+export type Io = {
+  siblings: string; inputs: InputsMode; fetch: (url: string, init?: RequestInit) => Promise<Response>; log: (line: string) => void;
+  argv: readonly string[]; env: Record<string, string | undefined>;
+};
 /** null = the inputs could not be read: the published item stays as it is */
 export type Processor = { dataset: string; build: (io: Io) => Promise<DatasetInput | null> };
 
@@ -60,8 +66,8 @@ export async function run(processor: Processor, apiRoot: string, io: Io): Promis
  * clones it reads lie next to it. Prints `done: <outcome>`; exit code 1 when the run failed. null = only the help was printed
  */
 export async function updateMain(processor: Processor, repoRoot: string, argv: readonly string[] = process.argv.slice(2), env: Record<string, string | undefined> = process.env): Promise<Outcome | null> {
-  if (argv.indexOf('--help') >= 0 || argv.indexOf('-h') >= 0) { console.log('bun scripts/update-data.ts   DATA_INPUTS=auto|local|remote'); return null; }
-  const io: Io = { siblings: join(repoRoot, '..'), inputs: inputsMode(env.DATA_INPUTS), fetch: (url, init) => fetch(url, init), log: (line) => console.log(line) };
+  if (argv.indexOf('--help') >= 0 || argv.indexOf('-h') >= 0) { console.log('bun scripts/update-data.ts [KEY ...]   DATA_INPUTS=auto|local|remote'); return null; }
+  const io: Io = { siblings: join(repoRoot, '..'), inputs: inputsMode(env.DATA_INPUTS), fetch: (url, init) => fetch(url, init), log: (line) => console.log(line), argv, env };
   const outcome = await run(processor, join(repoRoot, 'api'), io);
   console.log(`done: ${outcome}`);
   if (outcome === 'failed') process.exitCode = 1;

@@ -28,14 +28,22 @@ code never has to know where it is installed
 
 | File | What |
 |---|---|
-| `lib/dataset.ts` | the writer: lays an item out as `index.json` and part files of at most 1 048 576 bytes, checks the budgets before anything is written |
+| `lib/dataset.ts` | the writer: lays an item out as `index.json`, part files and detail files (one `<dir>/<key>.json` a key) of at most 1 048 576 bytes each, checks the budgets before anything is written |
 | `lib/inputs.ts` | `readInput`: the clone next to the data repo first, then `https://daggerok.github.io/<repo>/<path>` |
 | `update-data.ts` | the runner: `run` and the entry `updateMain` |
 | `check.ts` | the offline check of `api/` and of the one `README.md` of a data repo, entry `checkMain` |
 | `commit.ts` | entry `commitMain`: the check, then `data-commit.ts` |
 | `data-commit.ts` | the one way a data run commits: no change -> no commit, `chore(data): update data`, a row of 10 or more data commits squashed, push with rebase and retry. The same file as in the ETF brand repos, never edited here |
 | `data-deps.ts` | the `dataDeps` map of `package.json`: `needs`, `consumers`, `order`, `reads`, `missing`, `clones`, `pins` |
-| `loader.ts` | the reader for apps: no DOM, no storage, no dependency |
+| `loader.ts` | the reader for apps: `loadItem` and `loadDataset` for the parts, `loadDetail` and `detailUrl` for the detail file of one key; no DOM, no storage, no dependency |
+
+## Detail files
+
+Besides its parts an item may keep one detail document a key, each in its own file in one folder beside the parts:
+`api/<dir>/<key>.json`, for example `api/tickers/DEMO.json`. The folder is named in `details` of `index.json` with the
+count and the bytes of its files, every key is a key of the first part, and not every key needs a file. A file holds a
+head line (`schemaVersion`, `dataset`, `detail`, `key`) and then the properties of the document one a line; there is no
+run time in it, so a document that did not change keeps the same bytes and is not written again
 
 ## Change it
 

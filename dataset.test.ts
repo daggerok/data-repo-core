@@ -6,10 +6,10 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkApi, checkDocs, README_SECTIONS } from './check';
-import { fnv1a32, layoutDataset, partFile, shardOf, type DatasetInput } from './lib/dataset';
+import { checkApi, checkDataset, checkDocs, README_SECTIONS } from './check';
+import { detailText, fnv1a32, layoutDataset, partFile, shardOf, writeDataset, type DatasetInput } from './lib/dataset';
 import { readInput } from './lib/inputs';
-import { inputsMode, run, type Io, type Processor } from './update-data';
+import { inputsMode, run, updateMain, type Io, type Processor } from './update-data';
 
 const input: DatasetInput = {
   dataset: 'stocks-scores', generatedAt: '2026-12-11T08:55:51Z', asOf: { feed: '2026-12-11T08:55:51Z', price: '2026-12-10' }, key: 'ticker',
@@ -21,7 +21,7 @@ const input: DatasetInput = {
 };
 const good: Processor = { dataset: 'stocks-scores', build: async () => input };
 const tmp = (name: string): string => join(__dirname, `.tmp-test-${process.pid}-${name}`);
-const io = (lines: string[], siblings = '/nowhere'): Io => ({ siblings, inputs: 'auto', fetch: async () => new Response('', { status: 404 }), log: (l) => { lines.push(l); } });
+const io = (lines: string[], siblings = '/nowhere'): Io => ({ siblings, inputs: 'auto', fetch: async () => new Response('', { status: 404 }), log: (l) => { lines.push(l); }, argv: [], env: {} });
 
 describe('dataset', () => {
   test('hash and file names', () => {
@@ -130,12 +130,73 @@ describe('update-data and check', () => {
       mkdirSync(join(siblings, 'Demo', 'api', 'demo'), { recursive: true });
       writeFileSync(join(siblings, 'Demo', 'api', 'demo', 'index.json'), '{"from": "clone"}');
       const asked: string[] = [];
-      const remote: Io = { siblings, inputs: 'auto', fetch: async (url) => { asked.push(url); return new Response('{"from": "site"}', { status: 200 }); }, log: () => undefined };
+      const remote: Io = { siblings, inputs: 'auto', fetch: async (url) => { asked.push(url); return new Response('{"from": "site"}', { status: 200 }); }, log: () => undefined, argv: [], env: {} };
       expect(await readInput(remote, 'Demo', 'api/demo/index.json')).toEqual({ from: 'clone' });
       expect(await readInput(remote, 'Other', 'api/other/index.json')).toEqual({ from: 'site' });
       expect(asked).toEqual(['https://daggerok.github.io/Other/api/other/index.json']);
       expect(await readInput({ ...remote, inputs: 'remote' }, 'Demo', 'api/demo/index.json')).toEqual({ from: 'site' });
       expect(await readInput({ ...remote, inputs: 'local' }, 'Other', 'api/other/index.json')).toBeUndefined();
     } finally { rmSync(siblings, { recursive: true, force: true }); }
+  });
+});
+
+// The input D of step K2 (plan heavy-data-repos): two keys, a detail document for one of them
+const D: DatasetInput = {
+  dataset: 'demo-item', generatedAt: '2026-01-01T00:00:00Z', asOf: { feed: '2026-01-01T00:00:00Z' }, key: 'ticker',
+  parts: [{ name: 'values', fields: ['ticker', 'price'], rows: [['AAAA', 101.25], ['DEMO', 24.1]] }], meta: {},
+  details: { dir: 'tickers', docs: { DEMO: { source: { price: 24.1 }, annual: [] } } },
+};
+const DEMO_TEXT = '{"schemaVersion": 1, "dataset": "demo-item", "detail": "tickers", "key": "DEMO",\n"source": {"price":24.1},\n"annual": []\n}\n';
+
+describe('detail files', () => {
+  test('the text of a detail file: the head, then one property a line; reserved names throw', () => {
+    expect(detailText('demo-item', 'tickers', 'DEMO', { source: { price: 24.1 }, annual: [] })).toBe(DEMO_TEXT);
+    expect(detailText('demo-item', 'tickers', 'DEMO', {})).toBe('{"schemaVersion": 1, "dataset": "demo-item", "detail": "tickers", "key": "DEMO"\n}\n');
+    expect(() => detailText('demo-item', 'tickers', 'DEMO', { key: 1 })).toThrow(/is a reserved name/);
+  });
+
+  test('the layout holds one file a document under its folder, named by the index and counted in its bytes', () => {
+    const l = layoutDataset(D, null);
+    expect(Object.keys(l.files).sort()).toEqual(['index.json', 'tickers/DEMO.json', 'values.json']);
+    expect(l.files['tickers/DEMO.json']).toBe(DEMO_TEXT);
+    expect(l.index.details).toEqual({ dir: 'tickers', files: 1, bytes: Buffer.byteLength(DEMO_TEXT) });
+    expect(l.index.bytes).toBe(Buffer.byteLength(l.files['values.json']!) + Buffer.byteLength(DEMO_TEXT));
+    expect(l.files['index.json']).toContain('"details": {"dir":"tickers","files":1,"bytes":');
+    const plain: DatasetInput = { ...D };
+    delete plain.details;
+    expect(layoutDataset(plain, null).files['index.json']).not.toContain('"details"');
+  });
+
+  test('a document of another key, a dir of a part, keys apart only by case and a file above the limit throw', () => {
+    expect(() => layoutDataset({ ...D, details: { dir: 'tickers', docs: { NOPE: {} } } }, null)).toThrow(/is not a key of part values/);
+    expect(() => layoutDataset({ ...D, details: { dir: 'values', docs: {} } }, null)).toThrow(/details dir/);
+    const both: DatasetInput = { ...D, parts: [{ name: 'values', fields: ['ticker', 'price'], rows: [['Demo', 1], ['DEMO', 2]] }], details: { dir: 'tickers', docs: { Demo: {}, DEMO: {} } } };
+    expect(() => layoutDataset(both, null)).toThrow(/differ only by case/);
+    expect(() => layoutDataset({ ...D, details: { dir: 'tickers', docs: { DEMO: { note: 'x'.repeat(2000) } } } }, null, 1024)).toThrow(/detail tickers\/DEMO\.json is \d+ bytes, above 1024/);
+  });
+
+  test('writeDataset writes and removes detail files in their folder; the check reads them against the index', () => {
+    const api = join(tmp('details'), 'api');
+    try {
+      expect(writeDataset(api, layoutDataset(D, null)).written).toContain('tickers/DEMO.json');
+      expect(writeDataset(api, layoutDataset(D, null))).toEqual({ written: [], removed: [] });
+      expect(checkDataset(api, 'demo-item').errors).toEqual([]);
+      writeFileSync(join(api, 'tickers', 'ZZZZ.json'), '{"schemaVersion": 1, "dataset": "demo-item", "detail": "tickers", "key": "ZZZZ"\n}\n');
+      expect(checkDataset(api, 'demo-item').errors.some((e) => e.indexOf('ZZZZ') >= 0)).toBe(true);
+      rmSync(join(api, 'tickers', 'ZZZZ.json'));
+      rmSync(join(api, 'tickers', 'DEMO.json'));
+      expect(checkDataset(api, 'demo-item').errors.some((e) => e.indexOf('tickers') >= 0)).toBe(true);
+      writeDataset(api, layoutDataset(D, null));
+      expect(writeDataset(api, layoutDataset({ ...D, details: { dir: 'tickers', docs: {} } }, null)).removed).toEqual(['tickers/DEMO.json']);
+    } finally { rmSync(tmp('details'), { recursive: true, force: true }); }
+  });
+
+  test('updateMain hands its arguments and environment to the item', async () => {
+    let seen: Io | null = null;
+    const none: Processor = { dataset: 'demo-item', build: async (got) => { seen = got; return null; } };
+    expect(await updateMain(none, tmp('argv'), ['DEMO'], { TICKERS: 'AAAA' })).toBe('kept');
+    const got = seen as Io | null;
+    expect(got!.argv).toEqual(['DEMO']);
+    expect(got!.env.TICKERS).toBe('AAAA');
   });
 });
