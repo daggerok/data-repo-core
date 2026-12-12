@@ -5,8 +5,9 @@
  * dataset - the writer side of pattern data-repo (shared core data-repo-core: a data repo pins the core, it keeps no copy of
  * this file). A data repo holds ONE heavy item, named as the repo (stocks-scores); its dataset is the folder api/:
  * index.json (the permanent entry file) plus part files beside it. A part is a group of columns of the same rows; a part larger
- * than FILE_MAX_BYTES is cut into shards by the hash of the row key, the count doubling until every file fits. Nothing here knows
- * what the item is: the caller gives its name, fields and rows.
+ * than FILE_MAX_BYTES is cut into shards by the hash of the row key, the count doubling until every file fits. An item may also
+ * keep one detail file a key in one folder (`tickers/DEMO.json`), named by `details` of the index. Nothing here knows what the
+ * item is: the caller gives its name, fields, rows and documents.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,18 +24,37 @@ export const MAX_SHARDS = 4096;
 export type Row = unknown[];
 export type PartInput = { name: string; fields: string[]; rows: Row[] };
 export type PartEntry = { name: string; fields: string[]; rows: number; shards: number; files: string[]; bytes: number };
+/** One detail document a key, in the folder `dir` beside the parts; not every key needs one */
+export type DetailsInput = { dir: string; docs: Record<string, Record<string, unknown>> };
+export type DetailsEntry = { dir: string; files: number; bytes: number };
 export type DatasetIndex = {
   schemaVersion: number; dataset: string; generatedAt: string; asOf: Record<string, string | null>; key: string;
-  counts: { rows: number }; bytes: number; budget: number; parts: PartEntry[]; meta: Record<string, unknown>;
+  counts: { rows: number }; bytes: number; budget: number; parts: PartEntry[]; meta: Record<string, unknown>; details?: DetailsEntry;
 };
 export type DatasetInput = {
   dataset: string; generatedAt: string; asOf: Record<string, string | null>; key: string; parts: PartInput[]; meta: Record<string, unknown>; maxBytes?: number;
+  details?: DetailsInput;
 };
 export type Layout = { index: DatasetIndex; files: Record<string, string>; warnings: string[] };
 
 const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/** A key that names a detail file: no slash, no leading dot */
+export const DETAIL_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/** The four properties of the head of a detail file: a document may not hold them */
+const DETAIL_HEAD = ['schemaVersion', 'dataset', 'detail', 'key'];
 const J = (v: unknown): string => JSON.stringify(v === undefined ? null : v);
 const bytesOf = (text: string): number => new TextEncoder().encode(text).length;
+
+/** `tickers/DEMO.json`: the path of the detail file of a key, from the dataset folder */
+export const detailFile = (dir: string, key: string): string => `${dir}/${key}.json`;
+
+/** The text of one detail file: a head line, then every property of the document on its own line, in the order of the document. No run time in it: a document that did not change gives the same bytes */
+export function detailText(dataset: string, dir: string, key: string, doc: Record<string, unknown>): string {
+  const names = Object.keys(doc);
+  names.forEach((n) => { if (DETAIL_HEAD.indexOf(n) >= 0) throw new Error(`${dataset}: detail ${detailFile(dir, key)}: the property "${n}" is a reserved name`); });
+  const head = `{"schemaVersion": ${DATASET_SCHEMA_VERSION}, "dataset": ${J(dataset)}, "detail": ${J(dir)}, "key": ${J(key)}`;
+  return names.length ? `${head},\n${names.map((n) => `${J(n)}: ${J(doc[n])}`).join(',\n')}\n}\n` : `${head}\n}\n`;
+}
 
 /** FNV-1a, 32 bit, over the UTF-16 code units of the text */
 export function fnv1a32(text: string): number {
@@ -78,7 +98,9 @@ export function partFiles(dataset: string, part: PartInput, generatedAt: string,
 /** The entry file: a few lines, the parts one a line */
 export function indexText(index: DatasetIndex): string {
   return `{"schemaVersion": ${index.schemaVersion}, "dataset": ${J(index.dataset)}, "generatedAt": ${J(index.generatedAt)}, "asOf": ${J(index.asOf)}, "key": ${J(index.key)}, "counts": ${J(index.counts)}, "bytes": ${index.bytes}, "budget": ${index.budget},\n`
-    + `"parts": [\n${index.parts.map((p) => J(p)).join(',\n')}\n],\n"meta": ${J(index.meta)}\n}\n`;
+    + `"parts": [\n${index.parts.map((p) => J(p)).join(',\n')}\n],\n`
+    + (index.details ? `"details": ${J({ dir: index.details.dir, files: index.details.files, bytes: index.details.bytes })},\n` : '')
+    + `"meta": ${J(index.meta)}\n}\n`;
 }
 
 /**
@@ -112,11 +134,35 @@ export function layoutDataset(input: DatasetInput, previous: DatasetIndex | null
     total += bytes;
     return { name: p.name, fields: p.fields.slice(), rows: p.rows.length, shards: made.shards, files: list, bytes };
   });
+  let details: DetailsEntry | undefined;
+  if (input.details) {
+    const dir = input.details.dir;
+    const first = input.parts[0]!;
+    if (!NAME.test(dir) || dir === 'index' || seen[dir]) throw new Error(`${input.dataset}: details dir "${dir}" is not an a-z0-9 name apart from index and the part names`);
+    const keys = new Set(first.rows.map((r) => String(r[0])));
+    const lower: Record<string, string> = {};
+    let bytes = 0;
+    const docKeys = Object.keys(input.details.docs).sort();
+    docKeys.forEach((key) => {
+      if (!DETAIL_KEY.test(key) || !keys.has(key)) throw new Error(`${input.dataset}: detail ${key} is not a key of part ${first.name}${DETAIL_KEY.test(key) ? '' : ` that can name a file (${DETAIL_KEY.source})`}`);
+      const low = key.toLowerCase();
+      if (lower[low] !== undefined) throw new Error(`${input.dataset}: details ${lower[low]} and ${key} differ only by case: their files would be one file on a case-blind disk`);
+      lower[low] = key;
+      const text = detailText(input.dataset, dir, key, input.details!.docs[key]!);
+      const size = bytesOf(text);
+      if (size > fileMaxBytes) throw new Error(`${input.dataset}: detail ${detailFile(dir, key)} is ${size} bytes, above ${fileMaxBytes}`);
+      files[detailFile(dir, key)] = text;
+      bytes += size;
+    });
+    total += bytes;
+    details = { dir, files: docKeys.length, bytes };
+  }
   const budget = input.maxBytes ?? DATASET_MAX_BYTES;
   const index: DatasetIndex = {
     schemaVersion: DATASET_SCHEMA_VERSION, dataset: input.dataset, generatedAt: input.generatedAt, asOf: input.asOf, key: input.key,
     counts: { rows: input.parts[0]!.rows.length }, bytes: total, budget, parts, meta: input.meta,
   };
+  if (details) index.details = details;
   const text = indexText(index);
   if (bytesOf(text) > INDEX_MAX_BYTES) throw new Error(`${input.dataset}: index.json is ${bytesOf(text)} bytes, above ${INDEX_MAX_BYTES}: move the large meta into a part`);
   files['index.json'] = text;
@@ -132,7 +178,9 @@ export function parseIndex(json: unknown): DatasetIndex | { moved: string } | nu
   if (typeof d.moved === 'string' && d.moved) return { moved: d.moved };
   if (typeof d.generatedAt !== 'string' || typeof d.key !== 'string' || !Array.isArray(d.parts)) return null;
   const ok = d.parts.every((p) => !!p && typeof p.name === 'string' && Array.isArray(p.fields) && typeof p.shards === 'number' && Array.isArray(p.files) && p.files.length === p.shards);
-  return ok ? d : null;
+  const det = d.details;
+  const detailsOk = det === undefined || (!!det && typeof det === 'object' && typeof det.dir === 'string' && typeof det.files === 'number' && typeof det.bytes === 'number');
+  return ok && detailsOk ? d : null;
 }
 
 /** The published index of a dataset folder, or null */
@@ -144,11 +192,14 @@ export function readIndex(dir: string): DatasetIndex | null {
 }
 
 /**
- * Writes a layout into `dir`: only files whose text changed (tmp file + rename), the parts first, index.json last, then the json files
- * of the folder that the new index does not name are removed. Returns what it did; nothing written means the data did not change
+ * Writes a layout into `dir`: only files whose text changed (tmp file + rename), the parts and the detail files first, index.json last,
+ * then the json files of the folder and of the details folder that the new layout does not name are removed (names in `written` and
+ * `removed` are seen from `dir`: `values.json`, `tickers/DEMO.json`). Returns what it did; nothing written means the data did not change
  */
 export function writeDataset(dir: string, layout: Layout): { written: string[]; removed: string[] } {
   mkdirSync(dir, { recursive: true });
+  const details = layout.index.details;
+  if (details) mkdirSync(join(dir, details.dir), { recursive: true });
   const written: string[] = [];
   const put = (name: string): void => {
     const path = join(dir, name);
@@ -160,7 +211,8 @@ export function writeDataset(dir: string, layout: Layout): { written: string[]; 
   };
   Object.keys(layout.files).filter((n) => n !== 'index.json').sort().forEach(put);
   put('index.json');
-  const removed = readdirSync(dir).sort().filter((n) => n.endsWith('.json') && !(n in layout.files));
+  let removed = readdirSync(dir).sort().filter((n) => n.endsWith('.json') && !(n in layout.files));
+  if (details) removed = removed.concat(readdirSync(join(dir, details.dir)).sort().map((n) => `${details.dir}/${n}`).filter((n) => n.endsWith('.json') && !(n in layout.files)));
   removed.forEach((n) => rmSync(join(dir, n)));
   return { written, removed };
 }

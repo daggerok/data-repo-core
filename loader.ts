@@ -18,9 +18,11 @@ export const DATASET_SCHEMA_VERSION = 1;
 export const PAGES_ORIGIN = 'https://daggerok.github.io/';
 export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 export type PartEntry = { name: string; fields: string[]; rows: number; shards: number; files: string[]; bytes: number };
+/** The folder of the detail files of an item: one `<key>.json` a key, beside the parts */
+export type DetailsEntry = { dir: string; files: number; bytes: number };
 export type DatasetIndex = {
   schemaVersion: number; dataset: string; generatedAt: string; asOf: Record<string, string | null>; key: string;
-  counts: { rows: number }; bytes: number; budget: number; parts: PartEntry[]; meta: Record<string, unknown>;
+  counts: { rows: number }; bytes: number; budget: number; parts: PartEntry[]; meta: Record<string, unknown>; details?: DetailsEntry;
 };
 export type Table = { fields: string[]; rows: unknown[][] };
 /** `generatedAt`: the oldest of the files read (a part published a moment after its index can be one run ahead of another part) */
@@ -73,16 +75,23 @@ function asIndex(json: unknown, dataset: string): DatasetIndex | { moved: string
   return ok ? d : null;
 }
 
-/** One base: the index (a forward followed at most twice), then the files of the wanted parts; null when anything is missing or foreign */
-async function loadFrom(base: string, dataset: string, want: Want, fetcher: Fetcher, timeoutMs: number, here?: string): Promise<Loaded | null> {
+/** The index of one base, a forward followed at most twice, with the address it was read from; null when missing or foreign */
+async function indexFrom(base: string, dataset: string, fetcher: Fetcher, timeoutMs: number, here?: string): Promise<{ index: DatasetIndex; from: string } | null> {
   let url = resolveUrl('index.json', base, here);
-  let index: DatasetIndex | null = null;
-  for (let hop = 0; hop < 3 && !index; hop += 1) {
+  for (let hop = 0; hop < 3; hop += 1) {
     const got = asIndex(await getJson(url, fetcher, timeoutMs), dataset);
     if (!got) return null;
-    if ('moved' in got) url = resolveUrl(got.moved, url, here); else index = got;
+    if ('moved' in got) url = resolveUrl(got.moved, url, here); else return { index: got, from: url };
   }
-  if (!index) return null;
+  return null;
+}
+
+/** One base: the index (a forward followed at most twice), then the files of the wanted parts; null when anything is missing or foreign */
+async function loadFrom(base: string, dataset: string, want: Want, fetcher: Fetcher, timeoutMs: number, here?: string): Promise<Loaded | null> {
+  const head = await indexFrom(base, dataset, fetcher, timeoutMs, here);
+  if (!head) return null;
+  const index = head.index;
+  const url = head.from;
   const parts: Record<string, LoadedPart> = {};
   const found = index;
   const names = want.parts ?? found.parts.filter((p) => !want.fields || want.fields.some((f) => f !== found.key && p.fields.indexOf(f) >= 0)).map((p) => p.name);
@@ -117,6 +126,30 @@ export async function loadDataset(bases: string[], dataset: string, want: Want =
   for (let i = 0; i < bases.length; i += 1) {
     const got = await loadFrom(bases[i]!, dataset, want, fetcher, timeoutMs, here);
     if (got) return got;
+  }
+  return null;
+}
+
+/** The address of the detail file of a key, seen from the address of the index; null when the item has no details */
+export function detailUrl(loaded: { index: DatasetIndex; from: string }, key: string, here?: string): string | null {
+  const det = loaded.index.details;
+  if (!det || typeof det !== 'object' || typeof det.dir !== 'string' || !det.dir) return null;
+  return resolveUrl(`${det.dir}/${encodeURIComponent(key)}.json`, loaded.from, here);
+}
+
+/**
+ * The detail document of one key: the index first (the bases and the forward rule of loadDataset, no part is loaded), then
+ * <dir>/<key>.json; null when the item has no details, the file does not answer or its head names another dataset, detail or key.
+ * A base that gives no whole answer is passed over for the next one, as in loadDataset
+ */
+export async function loadDetail(bases: string[], dataset: string, key: string, fetcher: Fetcher = (u, init) => fetch(u, init), timeoutMs: number = 15000, here?: string): Promise<Record<string, unknown> | null> {
+  for (let i = 0; i < bases.length; i += 1) {
+    const head = await indexFrom(bases[i]!, dataset, fetcher, timeoutMs, here);
+    if (!head) continue;
+    const url = detailUrl(head, key, here);
+    if (!url) continue;
+    const doc = await getJson(url, fetcher, timeoutMs) as Record<string, unknown> | undefined;
+    if (doc && typeof doc === 'object' && !Array.isArray(doc) && doc.schemaVersion === DATASET_SCHEMA_VERSION && doc.dataset === dataset && doc.detail === head.index.details!.dir && doc.key === key) return doc;
   }
   return null;
 }
