@@ -3,10 +3,10 @@
 /// <reference lib="esnext" />
 /**
  * check - reads a data repo and fails (exit 1) when the published item breaks the contract or a budget of pattern data-repo, or
- * when its documentation is not the one complete README.md (shared core data-repo-core). Offline, writes nothing. A data repo
+ * when its documentation is not the one complete README.md (shared core scores-core). Offline, writes nothing. A data repo
  * calls it from its own scripts/check.ts and gives its own root, so the script works from any folder:
  *
- *   import { checkMain } from 'data-repo-core/check';
+ *   import { checkMain } from 'scores-core/check';
  *   checkMain(join(__dirname, '..'), ITEM);
  *
  *   bun scripts/check.ts            the item: rows, files, bytes, share of its budget; then the errors

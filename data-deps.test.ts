@@ -78,8 +78,8 @@ describe('cli', () => {
   test('pins', () => withTemp((t) => {
     pkg(join(t, 'app'), {
       dependencies: { stocks: 'github:daggerok/Stocks#aaaaaaa', 'demo-lib': '1.0.0' },
-      devDependencies: { 'data-repo-core': 'github:daggerok/data-repo-core#bbbbbbb' },
+      devDependencies: { 'scores-core': 'github:daggerok/scores-core#bbbbbbb' },
     });
-    expect(cli(['pins', join(t, 'app')]).lines).toEqual(['stocks Stocks aaaaaaa', 'data-repo-core data-repo-core bbbbbbb']);
+    expect(cli(['pins', join(t, 'app')]).lines).toEqual(['stocks Stocks aaaaaaa', 'scores-core scores-core bbbbbbb']);
   }));
 });
