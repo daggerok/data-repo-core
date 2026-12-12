@@ -34,7 +34,11 @@ export type DatasetIndex = {
 export type DatasetInput = {
   dataset: string; generatedAt: string; asOf: Record<string, string | null>; key: string; parts: PartInput[]; meta: Record<string, unknown>; maxBytes?: number;
   details?: DetailsInput;
+  /** true = the input holds only some keys, the published rest stays (mergePublished); never written into the index */
+  partial?: boolean;
 };
+/** A dataset as published: the index, the rows of every part, the detail documents without their head */
+export type Published = { index: DatasetIndex; parts: Record<string, { fields: string[]; rows: Row[] }>; docs: Record<string, Record<string, unknown>> };
 export type Layout = { index: DatasetIndex; files: Record<string, string>; warnings: string[] };
 
 const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -189,6 +193,76 @@ export function readIndex(dir: string): DatasetIndex | null {
     const parsed = parseIndex(JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8')));
     return parsed && !('moved' in parsed) ? parsed : null;
   } catch { return null; }
+}
+
+/** The dataset as published in `dir`: the index, the rows of every part, the detail documents without their four head properties; null when there is no index or a file it names is missing or broken */
+export function readPublished(dir: string): Published | null {
+  const index = readIndex(dir);
+  if (!index) return null;
+  const broken = (what: string): Error => new Error(`${index.dataset}: ${what} is missing or broken`);
+  try {
+    const parts: Published['parts'] = {};
+    index.parts.forEach((p) => {
+      const rows: Row[] = [];
+      p.files.forEach((name) => {
+        const file = JSON.parse(readFileSync(join(dir, name), 'utf8')) as { schemaVersion?: unknown; dataset?: unknown; part?: unknown; fields?: unknown; rows?: unknown };
+        if (file.schemaVersion !== DATASET_SCHEMA_VERSION || file.dataset !== index.dataset || file.part !== p.name || J(file.fields) !== J(p.fields) || !Array.isArray(file.rows)) throw broken(name);
+        (file.rows as Row[]).forEach((r) => { rows.push(r); });
+      });
+      if (rows.length !== p.rows) throw broken(p.name);
+      parts[p.name] = { fields: p.fields.slice(), rows };
+    });
+    const docs: Published['docs'] = {};
+    const details = index.details;
+    if (details) {
+      const names = readdirSync(join(dir, details.dir)).filter((n) => n.endsWith('.json')).sort();
+      if (names.length !== details.files) throw broken(details.dir);
+      names.forEach((name) => {
+        const key = name.slice(0, -'.json'.length);
+        const doc = JSON.parse(readFileSync(join(dir, details.dir, name), 'utf8')) as Record<string, unknown>;
+        if (!doc || typeof doc !== 'object' || doc.schemaVersion !== DATASET_SCHEMA_VERSION || doc.dataset !== index.dataset || doc.detail !== details.dir || doc.key !== key) throw broken(detailFile(details.dir, key));
+        const rest: Record<string, unknown> = {};
+        Object.keys(doc).forEach((n) => { if (DETAIL_HEAD.indexOf(n) < 0) rest[n] = doc[n]; });
+        docs[key] = rest;
+      });
+    }
+    return { index, parts, docs };
+  } catch { return null; }
+}
+
+/**
+ * Pure. `input.partial` not true or nothing published -> the input without `partial`. Else, for every part, the published rows of
+ * the keys the input does not hold, then the rows of the input; the same for the detail documents (a key the input holds keeps
+ * only the document of the input, none when the input gives none); generatedAt, asOf, meta and maxBytes are those of the input.
+ * Throws when the input names other parts, other fields of a part or another details folder than the published dataset
+ */
+export function mergePublished(input: DatasetInput, published: Published | null): DatasetInput {
+  const out: DatasetInput = { ...input };
+  delete out.partial;
+  if (input.partial !== true || !published) return out;
+  const refuse = (what: string): Error => new Error(`${input.dataset}: a run for some keys cannot change the parts or fields (${what}): run it for every key`);
+  const before = published.index.parts;
+  for (let i = 0; i < Math.max(before.length, input.parts.length); i += 1) {
+    const now = input.parts[i];
+    const was = before[i];
+    if (!now || !was || now.name !== was.name) throw refuse(now ? now.name : was!.name);
+    if (J(now.fields) !== J(was.fields)) throw refuse(now.name);
+  }
+  const dirNow = input.details ? input.details.dir : null;
+  const dirWas = published.index.details ? published.index.details.dir : null;
+  if (dirNow !== dirWas) throw refuse('details');
+  const held = new Set(input.parts[0]!.rows.map((r) => String(r[0])));
+  out.parts = input.parts.map((p) => {
+    const kept = (published.parts[p.name] || { rows: [] }).rows.filter((r) => !held.has(String(r[0])));
+    return { name: p.name, fields: p.fields.slice(), rows: kept.concat(p.rows) };
+  });
+  if (input.details) {
+    const docs: Record<string, Record<string, unknown>> = {};
+    Object.keys(published.docs).forEach((key) => { if (!held.has(key)) docs[key] = published.docs[key]!; });
+    Object.keys(input.details.docs).forEach((key) => { docs[key] = input.details!.docs[key]!; });
+    out.details = { dir: input.details.dir, docs };
+  }
+  return out;
 }
 
 /**

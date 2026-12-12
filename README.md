@@ -28,7 +28,7 @@ code never has to know where it is installed
 
 | File | What |
 |---|---|
-| `lib/dataset.ts` | the writer: lays an item out as `index.json`, part files and detail files (one `<dir>/<key>.json` a key) of at most 1 048 576 bytes each, checks the budgets before anything is written |
+| `lib/dataset.ts` | the writer: lays an item out as `index.json`, part files and detail files (one `<dir>/<key>.json` a key) of at most 1 048 576 bytes each, checks the budgets before anything is written; `readPublished` and `mergePublished` for a run for some keys |
 | `lib/inputs.ts` | `readInput`: the clone next to the data repo first, then `https://daggerok.github.io/<repo>/<path>` |
 | `update-data.ts` | the runner: `run` and the entry `updateMain` |
 | `check.ts` | the offline check of `api/` and of the one `README.md` of a data repo, entry `checkMain` |
@@ -44,6 +44,16 @@ Besides its parts an item may keep one detail document a key, each in its own fi
 count and the bytes of its files, every key is a key of the first part, and not every key needs a file. A file holds a
 head line (`schemaVersion`, `dataset`, `detail`, `key`) and then the properties of the document one a line; there is no
 run time in it, so a document that did not change keeps the same bytes and is not written again
+
+## A run for some keys
+
+An item that rebuilt only some keys (`bun scripts/update-data.ts DEMO`) returns them with `partial: true`. The runner
+then reads the published dataset (`readPublished`) and merges it in (`mergePublished`): every part keeps the published
+rows of the other keys and takes the input's rows for its own keys, the same for the detail documents, and a key the
+input holds without a document has none afterwards. The run time, `asOf`, `meta` and the budget come from the input,
+and `partial` is never written into the index. Such a run may not change the parts, their fields or the details folder:
+it fails and the published files stay, run it for every key instead. When nothing is published yet the dataset holds
+only the input's rows; an input without `partial` replaces the whole dataset as before
 
 ## Change it
 

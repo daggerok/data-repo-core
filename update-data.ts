@@ -18,7 +18,7 @@
  * the data commit). What the item is lives in scripts/item.ts of the data repo only.
  */
 import { join } from 'node:path';
-import { layoutDataset, readIndex, writeDataset, type DatasetInput } from './lib/dataset';
+import { layoutDataset, mergePublished, readIndex, readPublished, writeDataset, type DatasetInput } from './lib/dataset';
 
 export type InputsMode = 'auto' | 'local' | 'remote';
 /**
@@ -41,14 +41,18 @@ export function inputsMode(value: string | undefined): InputsMode {
 /** built = files written or removed; unchanged = the same bytes as published; kept = no inputs, nothing touched; failed = nothing touched */
 export type Outcome = 'built' | 'unchanged' | 'kept' | 'failed';
 
-/** Builds the item into `apiRoot`: index.json and the part files beside it */
+/**
+ * Builds the item into `apiRoot`: index.json and the part files beside it. An input marked `partial` (a run for some keys)
+ * is merged with the published dataset first, so the published rows and detail files of the other keys stay
+ */
 export async function run(processor: Processor, apiRoot: string, io: Io): Promise<Outcome> {
   const name = processor.dataset;
   try {
     const input = await processor.build(io);
     if (!input) { io.log(`[ ${name} ] kept as published: its inputs could not be read`); return 'kept'; }
     if (input.dataset !== name) throw new Error(`the processor of ${name} returned ${input.dataset}`);
-    const layout = layoutDataset(input, readIndex(apiRoot));
+    const merged = mergePublished(input, input.partial ? readPublished(apiRoot) : null);
+    const layout = layoutDataset(merged, readIndex(apiRoot));
     layout.warnings.forEach((w) => io.log(`[ budget ] ${w}`));
     const done = writeDataset(apiRoot, layout);
     const files = Object.keys(layout.files).length;
