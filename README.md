@@ -1,0 +1,47 @@
+# data-repo-core
+
+The shared code of the data repos (`stocks-scores`, later `etfs-scores`, `etfs-profiles` and others): each of them holds
+one heavy data item as plain JSON files under `api/`, served by GitHub Pages. This repo holds what is the same in all
+of them, once. It publishes no data and has no Pages site
+
+## Use it
+
+A data repo or an app pins this repo by commit in its `package.json` and imports the files it needs:
+
+```json
+"dependencies": { "data-repo-core": "github:daggerok/data-repo-core#<commit>" }
+```
+
+| I am | I import | For |
+|---|---|---|
+| a data repo, `scripts/update-data.ts` | `updateMain` of `data-repo-core/update-data` | build the item into `api/` |
+| a data repo, `scripts/check.ts` | `checkMain` of `data-repo-core/check` | check `api/` and the README, offline |
+| a data repo, `scripts/data-commit.ts` | `commitMain` of `data-repo-core/commit` | the check, then commit, squash and push the data |
+| a data repo, `scripts/item.ts` | `readInput` of `data-repo-core/lib/inputs`, the types of `data-repo-core/lib/dataset` | read a feed of another repo, return the parts |
+| an app that reads a data repo | `loadItem`, `joinParts`, `apiMode` of `data-repo-core/loader` | read an item: the local clone first, then the published site |
+| a script that needs the dependency map | `bun node_modules/data-repo-core/data-deps.ts` | which repos read which data repos |
+
+Each entry script of a data repo gives its own folder (`join(__dirname, '..')`), so it works from any folder and this
+code never has to know where it is installed
+
+## Files
+
+| File | What |
+|---|---|
+| `lib/dataset.ts` | the writer: lays an item out as `index.json` and part files of at most 1 048 576 bytes, checks the budgets before anything is written |
+| `lib/inputs.ts` | `readInput`: the clone next to the data repo first, then `https://daggerok.github.io/<repo>/<path>` |
+| `update-data.ts` | the runner: `run` and the entry `updateMain` |
+| `check.ts` | the offline check of `api/` and of the one `README.md` of a data repo, entry `checkMain` |
+| `commit.ts` | entry `commitMain`: the check, then `data-commit.ts` |
+| `data-commit.ts` | the one way a data run commits: no change -> no commit, `chore(data): update data`, a row of 10 or more data commits squashed, push with rebase and retry. The same file as in the ETF brand repos, never edited here |
+| `data-deps.ts` | the `dataDeps` map of `package.json`: `needs`, `consumers`, `order`, `reads`, `missing`, `clones`, `pins` |
+| `loader.ts` | the reader for apps: no DOM, no storage, no dependency |
+
+## Change it
+
+Every change goes through a pull request; `bun test` runs on it. A change reaches a data repo or an app only when that
+repo bumps its pin (its `bun run bump-core`) in a pull request of its own, with its own tests
+
+## Checks
+
+`bun install --frozen-lockfile`, `bun test`, `git diff --check`

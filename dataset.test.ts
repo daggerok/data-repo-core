@@ -1,0 +1,141 @@
+/// <reference types="bun" />
+/// <reference types="node" />
+// The tests of the shared core of the data repos: the writer (lib/dataset.ts), the runner (update-data.ts), the check (check.ts)
+// and the inputs (lib/inputs.ts). Nothing here knows the item of a data repo (that is item.test.ts in each data repo).
+// Inline made-up rows, no network, every file under a per-test folder that is removed in `finally`
+import { describe, expect, test } from 'bun:test';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { checkApi, checkDocs, README_SECTIONS } from './check';
+import { fnv1a32, layoutDataset, partFile, shardOf, type DatasetInput } from './lib/dataset';
+import { readInput } from './lib/inputs';
+import { inputsMode, run, type Io, type Processor } from './update-data';
+
+const input: DatasetInput = {
+  dataset: 'stocks-scores', generatedAt: '2026-12-11T08:55:51Z', asOf: { feed: '2026-12-11T08:55:51Z', price: '2026-12-10' }, key: 'ticker',
+  parts: [
+    { name: 'levels', fields: ['ticker', 'businessType', 'cDemoA', 'cDemoB', 'tags', 'stops'], rows: [['DEMO', 'regular', 2, -1, [], []], ['AAAA', 'regular', 3, null, ['demoTag'], []], ['1111', 'bank', null, -3, [], ['stopDemo']]] },
+    { name: 'values', fields: ['ticker', 'name', 'price', 'demoRaw'], rows: [['1111', 'Demo Bank', 11.11, null], ['AAAA', 'Demo One', 101.25, 0.4321], ['DEMO', 'Demo Two', 24.1, 12]] },
+  ],
+  meta: { criteriaVersion: 2 },
+};
+const good: Processor = { dataset: 'stocks-scores', build: async () => input };
+const tmp = (name: string): string => join(__dirname, `.tmp-test-${process.pid}-${name}`);
+const io = (lines: string[], siblings = '/nowhere'): Io => ({ siblings, inputs: 'auto', fetch: async () => new Response('', { status: 404 }), log: (l) => { lines.push(l); } });
+
+describe('dataset', () => {
+  test('hash and file names', () => {
+    expect(fnv1a32('')).toBe(2166136261);
+    expect(fnv1a32('a')).toBe(3826002220);
+    expect(shardOf('AAAA', 1)).toBe(0);
+    expect(['AAAA', 'BBBB', 'DEMO', '1111', 'BRK-B'].map((t) => shardOf(t, 4))).toEqual(['AAAA', 'BBBB', 'DEMO', '1111', 'BRK-B'].map((t) => fnv1a32(t) % 4));
+    expect([partFile('values', 0, 1), partFile('values', 3, 8)]).toEqual(['values.json', 'values.3of8.json']);
+  });
+
+  test('one file a part, rows sorted by key, the same text for the same input', () => {
+    const l = layoutDataset(input, null);
+    expect(Object.keys(l.files).sort()).toEqual(['index.json', 'levels.json', 'values.json']);
+    expect(l.index.parts.map((p) => [p.name, p.shards, p.rows])).toEqual([['levels', 1, 3], ['values', 1, 3]]);
+    expect(l.files['levels.json']).toBe('{"schemaVersion": 1, "dataset": "stocks-scores", "part": "levels", "shard": 0, "of": 1, "generatedAt": "2026-12-11T08:55:51Z",\n"fields": ["ticker","businessType","cDemoA","cDemoB","tags","stops"],\n"rows": [\n["1111","bank",null,-3,[],["stopDemo"]],\n["AAAA","regular",3,null,["demoTag"],[]],\n["DEMO","regular",2,-1,[],[]]\n]\n}\n');
+    expect(l.index.bytes).toBe(Buffer.byteLength(l.files['levels.json']!) + Buffer.byteLength(l.files['values.json']!));
+    expect(l.index.budget).toBe(16777216);
+    expect(layoutDataset(input, null).files['index.json']).toBe(l.files['index.json']);
+  });
+
+  test('a part above the file limit is cut into shards and never gets fewer', () => {
+    const many: DatasetInput = { ...input, parts: [{ name: 'levels', fields: ['ticker', 'n'], rows: Array.from({ length: 40 }, (_v, i) => [`T${String(i).padStart(2, '0')}`, i]) }] };
+    const cut = layoutDataset(many, null, 400);
+    const part = cut.index.parts[0]!;
+    expect(part.shards).toBeGreaterThan(1);
+    expect(part.files.every((f) => Buffer.byteLength(cut.files[f]!) <= 400)).toBe(true);
+    expect(part.files[0]).toBe(`levels.0of${part.shards}.json`);
+    const first = layoutDataset(input, null);
+    const kept = layoutDataset(input, { ...first.index, parts: first.index.parts.map((p) => (p.name === 'values' ? { ...p, shards: 4 } : p)) });
+    expect(kept.index.parts.map((p) => p.shards)).toEqual([1, 4]);
+    expect(() => layoutDataset({ ...many, parts: [{ name: 'levels', fields: ['ticker', 'n'], rows: [['AAAA', 'x'.repeat(500)]] }] }, null, 400)).toThrow(/one row is too large/);
+  });
+
+  test('budget and contract errors are thrown before anything is written', () => {
+    expect(() => layoutDataset({ ...input, maxBytes: 100 }, null)).toThrow(/above its budget of 100/);
+    expect(layoutDataset({ ...input, maxBytes: Math.ceil(layoutDataset(input, null).index.bytes / 0.9) }, null).warnings.length).toBe(1);
+    expect(() => layoutDataset({ ...input, dataset: 'Stocks-scores' }, null)).toThrow(/is not an item name/);
+    expect(() => layoutDataset({ ...input, dataset: 'scores/stocks' }, null)).toThrow(/is not an item name/);
+    expect(() => layoutDataset({ ...input, parts: [{ ...input.parts[0]!, fields: ['ticker', 'a', 'a', 'b', 'c', 'd'] }] }, null)).toThrow(/lists a field twice/);
+    expect(() => layoutDataset({ ...input, parts: [input.parts[0]!, { ...input.parts[1]!, rows: input.parts[1]!.rows.slice(1) }] }, null)).toThrow(/does not hold the same keys/);
+  });
+});
+
+describe('update-data and check', () => {
+  test('a run writes the item into api/, a second run writes nothing, the check passes', async () => {
+    const api = join(tmp('run'), 'api');
+    try {
+      const lines: string[] = [];
+      expect(await run(good, api, io(lines))).toBe('built');
+      expect(readdirSync(api).sort()).toEqual(['index.json', 'levels.json', 'values.json']);
+      expect(await run(good, api, io(lines))).toBe('unchanged');
+      const ok = checkApi(api, 'stocks-scores');
+      expect(ok.errors).toEqual([]);
+      expect(ok.lines[0]).toMatch(/^stocks-scores: 3 rows, 3 files, \d+ bytes, 0% of 16777216$/);
+      expect(checkApi(api, 'etfs-scores').errors.some((e) => /index\.json says dataset "stocks-scores"/.test(e))).toBe(true);
+      const file = join(api, 'values.json');
+      writeFileSync(file, readFileSync(file, 'utf8').replace('"Demo One"', '"Demo One changed by hand"'));
+      expect(checkApi(api, 'stocks-scores').errors.some((e) => /the index says/.test(e))).toBe(true);
+    } finally { rmSync(tmp('run'), { recursive: true, force: true }); }
+  });
+
+  test('a failed run keeps the published files', async () => {
+    const api = join(tmp('fail'), 'api');
+    try {
+      const lines: string[] = [];
+      expect(await run(good, api, io(lines))).toBe('built');
+      const before = readFileSync(join(api, 'index.json'), 'utf8');
+      const over: Processor = { dataset: 'stocks-scores', build: async () => ({ ...input, generatedAt: '2026-12-12T00:00:00Z', maxBytes: 100 }) };
+      expect(await run(over, api, io(lines))).toBe('failed');
+      expect(lines.some((l) => /stocks-scores \] FAILED, the published files stay: stocks-scores is \d+ bytes, above its budget of 100/.test(l))).toBe(true);
+      const none: Processor = { dataset: 'stocks-scores', build: async () => null };
+      expect(await run(none, api, io(lines))).toBe('kept');
+      const other: Processor = { dataset: 'etfs-scores', build: async () => input };
+      expect(await run(other, api, io(lines))).toBe('failed');
+      expect(lines.some((l) => /the processor of etfs-scores returned stocks-scores/.test(l))).toBe(true);
+      expect(readFileSync(join(api, 'index.json'), 'utf8')).toBe(before);
+      expect(readdirSync(api).sort()).toEqual(['index.json', 'levels.json', 'values.json']);
+    } finally { rmSync(tmp('fail'), { recursive: true, force: true }); }
+  });
+
+  test('README.md is the only markdown file, names the item and its address and has every section with text', () => {
+    const root = tmp('docs');
+    try {
+      mkdirSync(join(root, 'docs'), { recursive: true });
+      const readme = ['# stocks-scores', '', 'https://daggerok.github.io/stocks-scores/api/index.json', ''].concat(README_SECTIONS.map((h) => `${h}\n\nmade-up text\n`)).join('\n');
+      writeFileSync(join(root, 'README.md'), readme);
+      expect(checkDocs(root, 'stocks-scores')).toEqual([]);
+      expect(checkDocs(root, 'etfs-scores')).toEqual(['README.md must start with the line "# etfs-scores"', 'README.md does not name the address https://daggerok.github.io/etfs-scores/api/index.json']);
+      writeFileSync(join(root, 'docs', 'NOTES.md'), 'made-up notes');
+      expect(checkDocs(root, 'stocks-scores')).toEqual(['docs/NOTES.md: README.md is the only markdown file of a data repo, move its text there']);
+      rmSync(join(root, 'docs', 'NOTES.md'));
+      writeFileSync(join(root, 'README.md'), readme.replace('## Sources\n\nmade-up text\n', '## Sources\n'));
+      expect(checkDocs(root, 'stocks-scores')).toEqual(['README.md: the section "## Sources" is empty']);
+      writeFileSync(join(root, 'README.md'), readme.replace('## Who reads it', '## Readers'));
+      expect(checkDocs(root, 'stocks-scores')).toEqual(['README.md lacks the section "## Who reads it"']);
+      rmSync(join(root, 'README.md'));
+      expect(checkDocs(root, 'stocks-scores')).toEqual(['README.md is missing']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('controls and inputs: the clone next to the repo first, then the published site', async () => {
+    expect([inputsMode(undefined), inputsMode('local'), inputsMode('remote')]).toEqual(['auto', 'local', 'remote']);
+    expect(() => inputsMode('fast')).toThrow(/DATA_INPUTS must be auto, local or remote/);
+    const siblings = tmp('inputs');
+    try {
+      mkdirSync(join(siblings, 'Demo', 'api', 'demo'), { recursive: true });
+      writeFileSync(join(siblings, 'Demo', 'api', 'demo', 'index.json'), '{"from": "clone"}');
+      const asked: string[] = [];
+      const remote: Io = { siblings, inputs: 'auto', fetch: async (url) => { asked.push(url); return new Response('{"from": "site"}', { status: 200 }); }, log: () => undefined };
+      expect(await readInput(remote, 'Demo', 'api/demo/index.json')).toEqual({ from: 'clone' });
+      expect(await readInput(remote, 'Other', 'api/other/index.json')).toEqual({ from: 'site' });
+      expect(asked).toEqual(['https://daggerok.github.io/Other/api/other/index.json']);
+      expect(await readInput({ ...remote, inputs: 'remote' }, 'Demo', 'api/demo/index.json')).toEqual({ from: 'site' });
+      expect(await readInput({ ...remote, inputs: 'local' }, 'Other', 'api/other/index.json')).toBeUndefined();
+    } finally { rmSync(siblings, { recursive: true, force: true }); }
+  });
+});

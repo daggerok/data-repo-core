@@ -1,0 +1,22 @@
+{
+  "name": "data-repo-core",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shared code of the data repos (pattern data-repo): writer, runner, check, data commit, dependency map and the loader for apps",
+  "scripts": {
+    "test": "bun test"
+  },
+  "keywords": [
+    "bun",
+    "github-pages",
+    "json",
+    "static-api"
+  ],
+  "author": "Maksim Kostromin / GitHub: daggerok",
+  "license": "MIT",
+  "dependencies": {},
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "@types/node": "26.6.11"
+  }
+}
