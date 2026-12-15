@@ -65,12 +65,21 @@ export async function run(processor: Processor, apiRoot: string, io: Io): Promis
   }
 }
 
+/** The text of `-h`, `--help` and `help` of scripts/update-data.ts of a data repo */
+export const UPDATE_HELP = [
+  'Usage: bun scripts/update-data.ts [KEY ...]',
+  '  KEY ...               build only these keys, keep the published rest',
+  '  -h, --help            this help',
+  '  DATA_INPUTS=auto|local|remote   where the item reads its inputs (env DATA_INPUTS; auto: local clones next to the repo, else the published feeds)',
+  'no -l or -p: the item reads the local feeds, it makes no requests',
+].join('\n');
+
 /**
  * The entry of scripts/update-data.ts of a data repo. `repoRoot` is the folder of the data repo: its api/ lies in it and the
  * clones it reads lie next to it. Prints `done: <outcome>`; exit code 1 when the run failed. null = only the help was printed
  */
 export async function updateMain(processor: Processor, repoRoot: string, argv: readonly string[] = process.argv.slice(2), env: Record<string, string | undefined> = process.env): Promise<Outcome | null> {
-  if (argv.indexOf('--help') >= 0 || argv.indexOf('-h') >= 0) { console.log('bun scripts/update-data.ts [KEY ...]   DATA_INPUTS=auto|local|remote'); return null; }
+  if (argv.indexOf('--help') >= 0 || argv.indexOf('-h') >= 0 || argv.indexOf('help') >= 0) { console.log(UPDATE_HELP); return null; }
   const io: Io = { siblings: join(repoRoot, '..'), inputs: inputsMode(env.DATA_INPUTS), fetch: (url, init) => fetch(url, init), log: (line) => console.log(line), argv, env };
   const outcome = await run(processor, join(repoRoot, 'api'), io);
   console.log(`done: ${outcome}`);
