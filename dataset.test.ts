@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { checkApi, checkDataset, checkDocs, README_SECTIONS } from './check';
 import { detailText, fnv1a32, layoutDataset, mergePublished, partFile, readPublished, shardOf, writeDataset, type DatasetInput } from './lib/dataset';
 import { readInput } from './lib/inputs';
-import { inputsMode, run, updateMain, type Io, type Processor } from './update-data';
+import { inputsMode, run, updateMain, UPDATE_HELP, type Io, type Processor } from './update-data';
 
 const input: DatasetInput = {
   dataset: 'stocks-scores', generatedAt: '2026-12-11T08:55:51Z', asOf: { feed: '2026-12-11T08:55:51Z', price: '2026-12-10' }, key: 'ticker',
@@ -189,6 +189,18 @@ describe('detail files', () => {
       writeDataset(api, layoutDataset(D, null));
       expect(writeDataset(api, layoutDataset({ ...D, details: { dir: 'tickers', docs: {} } }, null)).removed).toEqual(['tickers/DEMO.json']);
     } finally { rmSync(tmp('details'), { recursive: true, force: true }); }
+  });
+
+  test('updateMain prints the help for -h, --help and help and builds nothing', async () => {
+    const lines: string[] = [];
+    const orig = console.log;
+    console.log = (...args: unknown[]) => { lines.push(args.join(' ')); };
+    try {
+      const none: Processor = { dataset: 'demo-item', build: async () => { throw new Error('must not build'); } };
+      for (const flag of ['-h', '--help', 'help']) expect(await updateMain(none, tmp('help'), [flag], {})).toBeNull();
+    } finally { console.log = orig; }
+    expect(lines).toEqual([UPDATE_HELP, UPDATE_HELP, UPDATE_HELP]);
+    ['-h, --help', 'DATA_INPUTS', 'no -l or -p'].forEach((part) => expect(UPDATE_HELP).toContain(part));
   });
 
   test('updateMain hands its arguments and environment to the item', async () => {
